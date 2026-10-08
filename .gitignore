@@ -1,0 +1,45 @@
+# Build output
+winchy.exe
+*.exe
+
+# Runtime artifacts
+winchy.log
+tmp/
+etc/
+
+# Machine-specific config (see winchy.ini.example)
+winchy.ini
+
+# Legacy DevDeck-era artifacts (migration sources, never commit)
+devdeck.ini
+devdeck.log
+
+# Go
+*.test
+*.out
+__debug_bin*
+*.coverprofile
+coverage.html
+coverage.txt
+/vendor/
+dist/
+bin/
+go.work
+go.work.sum
+
+# OS
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+._*
+*~
+
+# Editors / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*.orig
+*.bak

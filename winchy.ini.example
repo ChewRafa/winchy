@@ -1,0 +1,28 @@
+; winchy.ini.example — tracked template. Copy to winchy.ini (gitignored,
+; machine-specific) or let Winchy create it on first run.
+[main]
+; Folder that contains bin\, data\ and www\
+root=C:\winchy
+; Document root - each subdirectory becomes <name><suffix>
+www=C:\winchy\www
+; Where generated Apache/Nginx/MySQL configs are written
+etc=C:\winchy\etc
+; PID files
+tmp=C:\winchy\tmp
+; Hostname suffix appended to site folder names
+suffix=.test
+
+; Pin any tool to an explicit directory instead of auto-detection:
+; bin.apache=C:\winchy\bin\apache\httpd-2.4.66-260223-Win64-VS18
+; bin.php=C:\winchy\bin\php\php-8.3.30-Win32-vs16-x64
+; bin.mysql=C:\winchy\bin\mysql\mysql-8.4.3-winx64
+
+[ports]
+port.apache=80
+port.nginx=8082
+port.php-cgi=9100
+port.mysql=3306
+port.redis=6379
+port.memcached=11211
+port.mailpit=8025
+port.smtp=1025
