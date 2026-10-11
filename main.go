@@ -26,7 +26,7 @@ func main() {
 		return
 	}
 	console.HideForTray()
-	ui.Run(cfg)
+	ui.Run(cfg, err)
 }
 
 // cli offers a headless control surface (also used for testing).
@@ -39,7 +39,10 @@ func cli(cfg *config.Config) {
 	switch args[0] {
 	case "status":
 		fmt.Printf("%-10s %-6s %s\n", "SERVICE", "STATE", "PID")
-		for _, n := range services.All {
+		names := make([]string, 0, len(services.All)+1)
+		names = append(names, services.All...)
+		names = append(names, "php-cgi")
+		for _, n := range names {
 			state := "stopped"
 			pid := ""
 			if services.Running(cfg, n) {
@@ -50,21 +53,37 @@ func cli(cfg *config.Config) {
 		}
 	case "start", "stop", "restart":
 		if len(args) < 2 {
-			fmt.Println("usage: winchy start|stop|restart <service>")
+			fmt.Println("usage: winchy start|stop|restart <service> [service...]")
 			os.Exit(2)
 		}
-		name := args[1]
-		var err error
-		switch args[0] {
-		case "start":
-			err = services.Start(cfg, name)
-		case "stop":
-			err = services.Stop(cfg, name)
-		case "restart":
-			err = services.Restart(cfg, name)
+		failed := false
+		for _, name := range args[1:] {
+			var err error
+			switch args[0] {
+			case "start":
+				err = services.Start(cfg, name)
+			case "stop":
+				err = services.Stop(cfg, name)
+			case "restart":
+				err = services.Restart(cfg, name)
+			}
+			if issues := services.Partial(err); len(issues) > 0 {
+				for _, e := range issues {
+					fmt.Fprintln(os.Stderr, "warning:", e)
+				}
+				fmt.Printf("%s %s OK\n", name, args[0])
+				continue
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				failed = true
+				continue
+			}
+			fmt.Printf("%s %s OK\n", name, args[0])
 		}
-		fatal(err)
-		fmt.Printf("%s %s OK\n", name, args[0])
+		if failed {
+			os.Exit(1)
+		}
 	case "start-all":
 		for _, e := range services.StartAll(cfg) {
 			fmt.Fprintln(os.Stderr, e)
@@ -76,6 +95,9 @@ func cli(cfg *config.Config) {
 	case "vhosts":
 		fatal(vhost.GenerateApache(cfg))
 		fatal(vhost.GenerateNginx(cfg))
+		for _, e := range services.ReloadServers(cfg) {
+			fatal(e)
+		}
 		fmt.Println("configs written to", cfg.Etc)
 	case "hosts":
 		n, err := vhost.UpdateHosts(cfg)
@@ -124,7 +146,7 @@ func usage() {
 Usage:
   winchy                 launch tray app
   winchy status          show service states
-  winchy start|stop|restart <service>
+  winchy start|stop|restart <service> [service...]
   winchy start-all | stop-all
   winchy vhosts          regenerate apache/nginx configs
   winchy hosts           add missing hosts entries

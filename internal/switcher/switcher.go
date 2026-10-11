@@ -7,13 +7,76 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"winchy/internal/hide"
 )
 
+const cacheTTL = 30 * time.Second
+
+type cacheKey struct {
+	kind string
+	tool string
+	root string
+	pin  string
+}
+
+type cacheEntry struct {
+	at       time.Time
+	versions []string
+	err      error
+	current  string
+}
+
+var (
+	cacheMu sync.Mutex
+	cache   = map[cacheKey]cacheEntry{}
+)
+
+// Invalidate drops cached tool locations. Call after switching versions or
+// when a scan must see directories that appeared since the last lookup.
+func Invalidate() {
+	cacheMu.Lock()
+	cache = map[cacheKey]cacheEntry{}
+	cacheMu.Unlock()
+}
+
+func pinOf(cfgBin map[string]string, tool string) string {
+	if cfgBin == nil {
+		return ""
+	}
+	return cfgBin[tool]
+}
+
+func clone(s []string) []string {
+	if s == nil {
+		return nil
+	}
+	return append([]string(nil), s...)
+}
+
 // Versions returns candidate install dirs for a tool, newest first.
 // A tool dir lives under <root>\bin\<tool>\<version-dir>.
+// Results are cached for a short time; Invalidate drops the cache.
 func Versions(cfgBin map[string]string, binRoot, tool string) ([]string, error) {
+	key := cacheKey{kind: "versions", tool: tool, root: binRoot, pin: pinOf(cfgBin, tool)}
+	cacheMu.Lock()
+	if e, ok := cache[key]; ok && time.Since(e.at) < cacheTTL {
+		v, err := clone(e.versions), e.err
+		cacheMu.Unlock()
+		return v, err
+	}
+	cacheMu.Unlock()
+
+	v, err := scanVersions(cfgBin, binRoot, tool)
+	cacheMu.Lock()
+	cache[key] = cacheEntry{at: time.Now(), versions: clone(v), err: err}
+	cacheMu.Unlock()
+	return clone(v), err
+}
+
+func scanVersions(cfgBin map[string]string, binRoot, tool string) ([]string, error) {
 	if p, ok := cfgBin[tool]; ok {
 		if st, err := os.Stat(p); err == nil && st.IsDir() {
 			return []string{p}, nil
@@ -78,7 +141,25 @@ func Versions(cfgBin map[string]string, binRoot, tool string) ([]string, error) 
 
 // Current returns the active dir for a tool: _current junction if present,
 // otherwise the newest detected version. Empty string if none.
+// Results are cached for a short time; Invalidate drops the cache.
 func Current(cfgBin map[string]string, binRoot, tool string) string {
+	key := cacheKey{kind: "current", tool: tool, root: binRoot, pin: pinOf(cfgBin, tool)}
+	cacheMu.Lock()
+	if e, ok := cache[key]; ok && time.Since(e.at) < cacheTTL {
+		cur := e.current
+		cacheMu.Unlock()
+		return cur
+	}
+	cacheMu.Unlock()
+
+	cur := resolveCurrent(cfgBin, binRoot, tool)
+	cacheMu.Lock()
+	cache[key] = cacheEntry{at: time.Now(), current: cur}
+	cacheMu.Unlock()
+	return cur
+}
+
+func resolveCurrent(cfgBin map[string]string, binRoot, tool string) string {
 	if p, ok := cfgBin[tool]; ok {
 		if st, err := os.Stat(p); err == nil && st.IsDir() {
 			return p
@@ -100,6 +181,7 @@ func Current(cfgBin map[string]string, binRoot, tool string) string {
 
 // Use points the _current junction at dir.
 func Use(binRoot, tool, dir string) error {
+	defer Invalidate()
 	j := filepath.Join(binRoot, tool, "_current")
 	if _, err := os.Lstat(j); err == nil {
 		if err := os.Remove(j); err != nil {
@@ -118,22 +200,34 @@ func makeJunction(link, target string) error {
 }
 
 func junctionTarget(link string) (string, error) {
-	out, err := hide.Command("cmd", "/c", "dir", "/AL", filepath.Dir(link)).CombinedOutput()
+	if t, err := os.Readlink(link); err == nil && t != "" {
+		return filepath.Clean(t), nil
+	}
+	t, err := readReparsePoint(link)
 	if err != nil {
 		return "", err
 	}
-	base := filepath.Base(link)
-	for _, line := range strings.Split(string(out), "\n") {
-		if i := strings.Index(line, base); i >= 0 {
-			if j := strings.Index(line[i:], "["); j >= 0 {
-				t := line[i+j+1:]
-				if k := strings.LastIndex(t, "]"); k >= 0 {
-					return strings.TrimSpace(t[:k]), nil
-				}
-			}
-		}
+	return filepath.Clean(t), nil
+}
+
+// normalizeLinkPath turns a Windows NT junction target into a DOS path.
+// \??\C:\foo\bar becomes C:\foo\bar, and \??\UNC\server\share becomes \\server\share.
+func normalizeLinkPath(path string) string {
+	const prefix = `\??\`
+	if !strings.HasPrefix(path, prefix) {
+		return path
 	}
-	return "", errors.New("junction target not found")
+	s := path[len(prefix):]
+	if len(s) >= 2 && s[1] == ':' {
+		return s
+	}
+	if strings.HasPrefix(s, `UNC\`) {
+		return `\\` + s[len(`UNC\`):]
+	}
+	if strings.HasPrefix(s, `Volume{`) {
+		return `\\?\` + s
+	}
+	return s
 }
 
 func versionLess(a, b string) bool {
